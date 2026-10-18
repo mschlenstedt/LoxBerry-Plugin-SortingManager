@@ -1,6 +1,18 @@
-<div class="lb-content">
+<div class="lb-content" id="sm-page" data-form="logfiles">
 
-<h2><TMPL_VAR COMMON.TAB_LOGFILES></h2>
+<h2 class="sm-title"><TMPL_VAR DIAG.TITLE></h2>
+<p class="sm-lead"><TMPL_VAR DIAG.LEAD></p>
+
+<div class="sm-diag">
+	<button type="button" class="lb-btn lb-btn-primary" id="dg-run"><i class="pi pi-search"></i> <TMPL_VAR DIAG.BTN></button>
+	<button type="button" class="lb-btn" id="dg-copy" style="display:none"><i class="pi pi-copy"></i> <TMPL_VAR DIAG.COPY></button>
+	<span class="sm-toast" id="dg-toast" role="status"></span>
+</div>
+<div id="dg-error"></div>
+<pre class="sm-diag-out" id="dg-out" style="display:none"></pre>
+<p class="sm-sub" id="dg-hint" style="display:none"><TMPL_VAR DIAG.HINT></p>
+
+<h2 class="sm-title sm-gap"><TMPL_VAR COMMON.TAB_LOGFILES></h2>
 
 <TMPL_VAR LOGLIST>
 

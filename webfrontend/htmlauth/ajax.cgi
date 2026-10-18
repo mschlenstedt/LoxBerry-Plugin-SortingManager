@@ -29,16 +29,18 @@ sub err { out( { ok => 0, error => $_[0] } ); }
 
 sub is_post { return ( ( $ENV{REQUEST_METHOD} // '' ) eq 'POST' ); }
 
-# A log session for actions carried out right here instead of in a job
+# A log session for actions carried out right here instead of in a job.
+# Without $level, the plugin's log level from the plugin management applies.
 sub weblog
 {
-	my ($name, $title) = @_;
+	my ($name, $title, $level) = @_;
 	require LoxBerry::Log;
 	my $l = LoxBerry::Log->new(
 		name    => $name,
 		package => $lbpplugindir,
 		logdir  => $lbplogdir,
 		addtime => 1,
+		( defined $level ? ( loglevel => $level ) : () ),
 	);
 	$l->LOGSTART($title);
 	SortingManager::set_logger($l);
@@ -104,6 +106,15 @@ if ( $action eq 'inventory' ) {
 	err( $inv->{error} || 'notreachable' ) if (! $inv->{ok});
 	$_->{ts_local} = local_time( $_->{ts} ) foreach ( @{ $inv->{entries} } );
 	out($inv);
+}
+
+# The report for the forum. Logs every step at debug level regardless of the
+# plugin's setting, so the log next to the report has the details as well.
+if ( $action eq 'diagnose' ) {
+	my $l = weblog( 'diagnose', 'Diagnosis', 7 );
+	my $lines = SortingManager::diagnose( ( defined $q->{msnr} and $q->{msnr} ne '' ) ? $q->{msnr} : () );
+	$l->LOGEND('done');
+	out( { ok => 1, report => join( "\n", @$lines ) . "\n" } );
 }
 
 # Kept apart from the inventory on purpose: token_info asks the Miniserver, and

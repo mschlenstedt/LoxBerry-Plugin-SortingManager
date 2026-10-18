@@ -81,6 +81,17 @@ var SM_L = {
 	"OVERVIEW.PW_ONCE": "<TMPL_VAR OVERVIEW.PW_ONCE ESCAPE=JS>",
 	"OVERVIEW.NO_ENTRIES": "<TMPL_VAR OVERVIEW.NO_ENTRIES ESCAPE=JS>",
 	"OVERVIEW.SAVED_DEFAULT": "<TMPL_VAR OVERVIEW.SAVED_DEFAULT ESCAPE=JS>",
+	"OVERVIEW.FTP_HINT": "<TMPL_VAR OVERVIEW.FTP_HINT ESCAPE=JS>",
+	"OVERVIEW.FTP_DETAIL": "<TMPL_VAR OVERVIEW.FTP_DETAIL ESCAPE=JS>",
+	"OVERVIEW.NO_SOURCES": "<TMPL_VAR OVERVIEW.NO_SOURCES ESCAPE=JS>",
+	"OVERVIEW.NO_SOURCES_FTP": "<TMPL_VAR OVERVIEW.NO_SOURCES_FTP ESCAPE=JS>",
+	"DIAG.BTN": "<TMPL_VAR DIAG.BTN ESCAPE=JS>",
+	"DIAG.RUNNING": "<TMPL_VAR DIAG.RUNNING ESCAPE=JS>",
+	"DIAG.COPIED": "<TMPL_VAR DIAG.COPIED ESCAPE=JS>",
+	"DIAG.COPY_MANUAL": "<TMPL_VAR DIAG.COPY_MANUAL ESCAPE=JS>",
+	"DIAG.STAGE_CONNECT": "<TMPL_VAR DIAG.STAGE_CONNECT ESCAPE=JS>",
+	"DIAG.STAGE_LOGIN": "<TMPL_VAR DIAG.STAGE_LOGIN ESCAPE=JS>",
+	"DIAG.STAGE_LIST": "<TMPL_VAR DIAG.STAGE_LIST ESCAPE=JS>",
 	"COPY.WAIT": "<TMPL_VAR COPY.WAIT ESCAPE=JS>",
 	"COPY.RUN": "<TMPL_VAR COPY.RUN ESCAPE=JS>",
 	"COPY.OK": "<TMPL_VAR COPY.OK ESCAPE=JS>",
@@ -300,6 +311,14 @@ function callout(kind, title, body, closable) {
 }
 function errorBox($el, key) { $el.html(callout("lb-callout-warning", errText(key), "", true)); }
 $(document).on("click", "[data-close]", function () { $(this).closest(".sm-note").remove(); });
+// The inventory got the users but could not read their sortings over FTP
+function ftpBox(d) {
+	var stage = T("DIAG.STAGE_" + String(d.stage || "connect").toUpperCase());
+	var body = esc(T("OVERVIEW.FTP_HINT")) +
+		(d.message ? "<br>" + esc(T("OVERVIEW.FTP_DETAIL", stage, d.message)) : "") +
+		' <a class="sm-link" href="' + url("logfiles") + '">' + esc(T("DIAG.BTN")) + "</a>";
+	$("#ov-error").html(callout("lb-callout-warning", errText("ftpfailed"), body, true));
+}
 
 // A page that could not load its data. Reload by button; when the Miniserver
 // itself is the reason - typically while it reboots - ask it every ten seconds
@@ -494,7 +513,7 @@ function tokenPill(state) {
 
 function overview() {
 	var S = {
-		ms: null, inv: [], orphans: [], tok: {}, tokLoaded: false, watch: null, backups: [],
+		ms: null, inv: [], orphans: [], ftp: null, tok: {}, tokLoaded: false, watch: null, backups: [],
 		src: null, tgt: {}, meth: {}, pw: {}, status: {}, errs: {}, runSet: {},
 		phase: "idle", job: null, reboot: false, ok: true
 	};
@@ -554,12 +573,14 @@ function overview() {
 		$("#ov-quick").toggle(S.ok && S.inv.length > 0);
 		if (!S.ok) { $("#ov-src, #ov-tgt, #ov-src-off").empty(); return; }
 		if (!S.inv.length) { $("#ov-src").html('<p class="sm-muted">' + esc(T("OVERVIEW.NO_ENTRIES")) + "</p>"); $("#ov-tgt").empty(); return; }
-		$("#ov-src").html($.map(srcs, function (e) {
+		$("#ov-src").html(srcs.length ? $.map(srcs, function (e) {
 			return '<label class="sm-opt"><input type="radio" name="ov-src" value="' + esc(e.uuid) + '"' + (S.src === e.uuid ? " checked" : "") + lock + ">" +
 				'<span class="nm">' + esc(e.name) + '</span><span class="meta">' + esc(typeText(e.type)) + " · " + fmt(e.ts_local) + "</span></label>";
-		}).join(""));
+		}).join("") : '<p class="sm-muted">' + esc(T(S.ftp ? "OVERVIEW.NO_SOURCES_FTP" : "OVERVIEW.NO_SOURCES")) +
+			' <a class="sm-link" href="' + url("logfiles") + '">' + esc(T("DIAG.BTN")) + "</a></p>");
 		var off = $.grep(S.inv, function (e) { return !e.has_sorting; });
-		$("#ov-src-off").text(off.length ? T("OVERVIEW.NOSOURCE_LIST", $.map(off, function (e) { return e.name; }).join(", ")) : "");
+		// Without FTP nobody's sorting is known - listing everyone as "without" would be wrong
+		$("#ov-src-off").text(off.length && !S.ftp ? T("OVERVIEW.NOSOURCE_LIST", $.map(off, function (e) { return e.name; }).join(", ")) : "");
 		$("#ov-tgt").html($.map($.grep(S.inv, function (e) { return e.uuid !== S.src; }), function (e) {
 			var id = "ov-t-" + e.uuid, w = way(e), right;
 			if (isTablet(e)) {
@@ -719,6 +740,7 @@ function overview() {
 				return;
 			}
 			S.inv = inv.entries || [];
+			if (inv.ftp_error) { S.ftp = inv.ftp_detail || {}; ftpBox(S.ftp); }
 			if (inv.orphans && inv.orphans.length) { $("#ov-orphans").html('<i class="pi pi-info-circle"></i>' + esc(T("OVERVIEW.ORPHANS", inv.orphans.length))).prop("hidden", false); }
 			if (S.watch) {
 				if (S.watch.source && byUuid(S.watch.source) && byUuid(S.watch.source).has_sorting) { S.src = S.watch.source; }
@@ -1138,10 +1160,53 @@ function backupTab() {
 	});
 }
 
+// ======================================================================
+// Logfiles: diagnosis
+// ======================================================================
+
+function logfilesTab() {
+	var $out = $("#dg-out"), $t = $("#dg-toast");
+	function note(text, ok) {
+		clearTimeout($t.data("t"));
+		$t.toggleClass("err", !ok).html('<i class="pi ' + (ok ? "pi-check" : "pi-info-circle") + '"></i>' + esc(text)).addClass("on");
+		$t.data("t", setTimeout(function () { $t.removeClass("on err"); }, 4000));
+	}
+	$("#dg-run").on("click", function () {
+		var $b = $(this).prop("disabled", true).html('<i class="pi pi-spin pi-spinner"></i> ' + esc(T("DIAG.RUNNING")));
+		$("#dg-error").empty();
+		safe(smGet("diagnose")).done(function (r) {
+			$b.prop("disabled", false).html('<i class="pi pi-search"></i> ' + esc(T("DIAG.BTN")));
+			if (!r.ok) { errorBox($("#dg-error"), r.error); return; }
+			$out.text(r.report).show();
+			$("#dg-copy, #dg-hint").show();
+		});
+	});
+	// LoxBerry runs on plain http, where the clipboard API is missing - fall back
+	// to selecting the text and execCommand, and leave it selected if even that fails
+	$("#dg-copy").on("click", function () {
+		var text = $out.text();
+		if (navigator.clipboard && window.isSecureContext) {
+			navigator.clipboard.writeText(text).then(function () { note(T("DIAG.COPIED"), true); }, select);
+			return;
+		}
+		select();
+		function select() {
+			var range = document.createRange(), sel = window.getSelection();
+			range.selectNodeContents($out[0]);
+			sel.removeAllRanges();
+			sel.addRange(range);
+			var done = false;
+			try { done = document.execCommand("copy"); } catch (e) { done = false; }
+			note(done ? T("DIAG.COPIED") : T("DIAG.COPY_MANUAL"), done);
+		}
+	});
+}
+
 $(function () {
 	if (FORM === "overview") { overview(); }
 	else if (FORM === "watch") { watchTab(); }
 	else if (FORM === "backup") { backupTab(); }
+	else if (FORM === "logfiles") { logfilesTab(); }
 });
 
 })(jQuery);

@@ -93,6 +93,7 @@ my %ids = (
 	                      ov-orphans ov-bar ov-notes ) ],
 	tab_watch    => [ qw( sm-page ctx w-error w-notconf w-card w-on w-dot w-state w-sub w-toast
 	                      w-now w-what w-hist w-set w-int w-rb ) ],
+	tab_logfiles => [ qw( sm-page dg-run dg-copy dg-toast dg-error dg-out dg-hint ) ],
 	tab_backup   => [ qw( sm-page ctx b-error b-card b-on b-next b-next-sub b-keepinfo b-keepsub
 	                      b-space b-free b-now b-runline b-sched b-toast b-dep b-days b-time
 	                      b-nodays b-rep b-keep b-count b-list ) ],
@@ -130,6 +131,8 @@ like( $js, qr/function loadError[\s\S]{0,1500}"reach"/, 'javascript.js: Ladefehl
 like( $js, qr/function loadError[\s\S]{0,1500}data-retry/, 'javascript.js: Ladefehler haben einen Knopf zum erneuten Pruefen' );
 my $ajax = slurp( File::Spec->catfile( $FindBin::Bin, '..', 'webfrontend', 'htmlauth', 'ajax.cgi' ) );
 like( $ajax, qr/\$action eq 'reach'/, "ajax.cgi: Aktion 'reach'" );
+like( $ajax, qr/\$action eq 'diagnose'/, "ajax.cgi: Aktion 'diagnose'" );
+like( $js, qr/inv\.ftp_error[\s\S]{0,200}ftpBox/, 'javascript.js: ein FTP-Fehler im Inventar wird angezeigt' );
 
 like( $js, qr{loxone://ms\?mac=}, 'javascript.js: Knopf "In Loxone App oeffnen"' );
 like( $js, qr/function appButton[\s\S]{0,600}COMMON\.OPEN_APP_SHORT/, 'javascript.js: App-Knopf mit kurzer Beschriftung' );

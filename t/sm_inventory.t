@@ -155,14 +155,17 @@ $SortingManager::pairing_hook  = sub { return ( $pairing,  undef ); };
 # Ein Fake-FTP: kennt genau die Methoden, die das Modul benutzt.
 {
 	package FakeFTP;
-	sub new    { my ($c, %f) = @_; return bless { files => $f{files}, log => [] }, $c; }
+	sub new    { my ($c, %f) = @_; return bless { files => $f{files}, ls_fail => $f{ls_fail}, log => [] }, $c; }
 	sub login  { push @{ $_[0]{log} }, "login:$_[1]"; return 1; }
 	sub binary { return 1; }
 	sub quit   { push @{ $_[0]{log} }, 'quit'; return 1; }
-	sub message { return 'fake'; }
+	sub message { return $_[0]{ls_fail} ? "550 Permission denied.\n" : 'fake'; }
+	# Net::FTP: list in list context, array reference (undef on failure) in scalar context
 	sub ls {
 		my ($self, $dir) = @_;
-		return map { "$dir/$_" } sort keys %{ $self->{files} };
+		return wantarray ? () : undef if ( $self->{ls_fail} );
+		my @l = map { "$dir/$_" } sort keys %{ $self->{files} };
+		return wantarray ? @l : \@l;
 	}
 	sub size {
 		my ($self, $path) = @_;
@@ -258,6 +261,72 @@ ok( !exists $ichef->{raw}, 'ohne keep_raw wird kein Inhalt mitgeliefert' );
 	my ($rchef) = grep { $_->{name} eq 'chef' } @{ $wr->{entries} };
 	is( $rchef->{raw}, '556000001/' . $chef_json, 'keep_raw liefert den gelesenen Inhalt' );
 	is( $rchef->{ts},  556000001,                  'und weiterhin den Zeitstempel' );
+}
+
+# --- Zaehlung des Verzeichnisses -------------------------------------------
+is_deeply( $full->{ftp_stats}, { total => 4, json => 3 }, 'vier Eintraege, davon drei Sortierdateien' );
+is( $full->{ftp_error},  undef, 'kein FTP-Fehler' );
+is( $full->{ftp_detail}, undef, 'ohne Fehler keine Einzelheiten' );
+
+# --- FTP-Fehler: Benutzer da, Sortierungen nicht lesbar ---------------------
+# Frueher sah das aus wie "niemand hat eine Sortierung" - ohne jeden Hinweis.
+{
+	local $SortingManager::ftp_factory = sub { return undef; };
+	my $nf = SortingManager::inventory(1);
+	is( $nf->{ok},        1,           'ohne FTP bleibt das Inventar nutzbar' );
+	is( $nf->{ftp_error}, 'ftpfailed', 'der FTP-Fehler wird gemeldet' );
+	is( $nf->{ftp_detail}{stage}, 'connect', 'mit dem Schritt, an dem es scheiterte' );
+	is( scalar( grep { $_->{has_sorting} } @{ $nf->{entries} } ), 0, 'niemand hat dann eine Sortierung' );
+	is( SortingManager::list_sortings(1)->{error}, 'ftpfailed', 'list_sortings meldet ihn ebenso' );
+}
+{
+	local $SortingManager::ftp_factory = sub { return FakeFTP->new( files => {}, ls_fail => 1 ); };
+	my $lf = SortingManager::inventory(1);
+	is( $lf->{ftp_error}, 'ftpfailed', 'eine verweigerte Verzeichnisliste ist ein Fehler, kein leeres Verzeichnis' );
+	is( $lf->{ftp_detail}{stage},   'list',                   'Schritt: Verzeichnis lesen' );
+	is( $lf->{ftp_detail}{message}, '550 Permission denied.', 'Antwort des Miniservers, einzeilig' );
+	is( SortingManager::list_sortings(1)->{error}, 'ftpfailed', 'list_sortings ebenso' );
+}
+{
+	local $SortingManager::ftp_factory = sub { return FakeFTP->new( files => {} ); };
+	my $empty = SortingManager::inventory(1);
+	is( $empty->{ftp_error}, undef, 'ein leeres Verzeichnis ist kein Fehler' );
+	is_deeply( $empty->{ftp_stats}, { total => 0, json => 0 }, 'und wird als leer gezaehlt' );
+}
+
+# --- Diagnose ----------------------------------------------------------------
+{
+	no warnings 'redefine';
+	local *LoxBerry::System::get_miniservers = sub { return ( 1 => { Name => 'Haupthaus', IPAddress => '192.0.2.10' } ); };
+	local $SortingManager::api_hook = sub { return ( "{'snr': '50:4F:94:00:00:01', 'version':'17.1.7.3'}", undef ); };
+
+	my $text = join( "\n", @{ SortingManager::diagnose() } );
+	like( $text, qr/^Sorting Manager /,                     'Kopfzeile mit den Versionen' );
+	like( $text, qr/^Miniserver 1$/m,                       'ohne Angabe jeder Miniserver aus LoxBerry' );
+	like( $text, qr/Reachable:\s+yes, firmware 17\.1\.7\.3/, 'Erreichbarkeit und Firmware' );
+	like( $text, qr/User list:\s+3 users, 1 managed tablets/, 'Benutzer und Tablets gezaehlt' );
+	like( $text, qr{FTP:\s+login ok, /user/custom: 4 entries, 3 sorting files}, 'FTP-Stand' );
+	like( $text, qr/Sortings:\s+2 of 4 entries have one/,     'wie viele eine Sortierung haben' );
+	like( $text, qr/chef\s+admin\s+11111111-1111-1111 sorting \d{4}-\d\d-\d\d \d\d:\d\d UTC/, 'Zeile je Benutzer mit Zeitstempel in UTC' );
+	like( $text, qr/gast\s+user\s+22222222-2222-2222 no sorting/,      'Benutzer ohne Sortierung' );
+	like( $text, qr/Orphaned:\s+1 sorting files without an owner \(cccccccc-cccc-cccc\)/, 'verwaiste Dateien mit kurzer UUID' );
+	unlike( $text, qr/192\.0\.2\.10/,                       'keine Adresse im Bericht' );
+	unlike( $text, qr/lbuser|TestPass/,                      'keine Zugangsdaten im Bericht' );
+	unlike( $text, qr/11111111-1111-1111-1/,                  'keine vollstaendige UUID im Bericht' );
+	unlike( $text, qr/50:4F:94/,                             'keine Seriennummer im Bericht' );
+
+	local $SortingManager::ftp_factory = sub {
+		$SortingManager::ftp_error = { stage => 'login', port => 21, message => "530 Login incorrect. (192.0.2.10)\n" };
+		return undef;
+	};
+	my $bad = join( "\n", @{ SortingManager::diagnose(1) } );
+	like( $bad, qr/FTP:\s+FAILED at login \(port 21\): 530 Login incorrect\. \(<ip>\)/, 'FTP-Fehler mit Schritt und Antwort, Adresse entfernt' );
+	like( $bad, qr/Sortings:\s+0 of 4 entries have one/, 'dann hat niemand eine Sortierung' );
+
+	local $SortingManager::userlist_hook = sub { return ( undef, 'unreachable' ); };
+	my $nouser = join( "\n", @{ SortingManager::diagnose(1) } );
+	like( $nouser, qr/User list:\s+FAILED \(unreachable\)/, 'Fehler der Benutzerliste' );
+	like( $nouser, qr/FTP:\s+FAILED at login/,               'FTP wird trotzdem geprueft' );
 }
 
 done_testing();

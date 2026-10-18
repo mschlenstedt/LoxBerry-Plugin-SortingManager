@@ -563,14 +563,27 @@ our $SORTING_DIR = '/user/custom';
 # Test hook: sub ($msnr) -> FTP object
 our $ftp_factory;
 
+# Why the last FTP step failed: { stage => connect|login|list, message => ... }.
+# The inventory hands it to the interface, so a failing FTP access shows up as
+# such instead of as "nobody has a sorting".
+our $ftp_error;
+
 sub ftp_connect
 {
 	my ($msnr) = @_;
-	return $ftp_factory->($msnr) if ($ftp_factory);
+	$ftp_error = undef;
+	if ($ftp_factory) {
+		my $f = $ftp_factory->($msnr);
+		$ftp_error ||= { stage => 'connect', message => 'no connection' } if (!$f);
+		return $f;
+	}
 
 	my %miniservers = LoxBerry::System::get_miniservers();
 	my $msc = $miniservers{$msnr};
-	return undef if (!$msc);
+	if (!$msc) {
+		$ftp_error = { stage => 'connect', message => "Miniserver $msnr is not configured in LoxBerry" };
+		return undef;
+	}
 
 	my $port = LoxBerry::System::get_ftpport($msnr);
 	_dbg( "FTP: connecting to $msc->{IPAddress}:" . ( $port ? $port : 21 ) . " as $msc->{Admin_RAW}" );
@@ -580,11 +593,15 @@ sub ftp_connect
 		Passive => 1,
 	);
 	if (!$ftp) {
-		_log( 'ERR', "FTP: connect to $msc->{IPAddress} failed: $@" );
+		my $why = $@ || 'no answer';
+		_log( 'ERR', "FTP: connect to $msc->{IPAddress}:" . ( $port ? $port : 21 ) . " failed: $why" );
+		$ftp_error = { stage => 'connect', port => ( $port ? $port : 21 ), message => _oneline($why) };
 		return undef;
 	}
 	if ( ! $ftp->login( $msc->{Admin_RAW}, $msc->{Pass_RAW} ) ) {
-		_log( 'ERR', "FTP: login as $msc->{Admin_RAW} failed: " . $ftp->message );
+		my $why = $ftp->message;
+		_log( 'ERR', "FTP: login as $msc->{Admin_RAW} failed: $why" );
+		$ftp_error = { stage => 'login', port => ( $port ? $port : 21 ), message => _oneline($why) };
 		$ftp->quit;
 		return undef;
 	}
@@ -597,11 +614,22 @@ sub ftp_connect
 # directory also holds older .xml leftovers that are none of our business.
 # Listing and reading work on an open connection, so the inventory can do all
 # of it over one login instead of one per file.
+#
+# Returns undef when the directory cannot be listed - an empty directory and a
+# refused listing must not look the same. With $stats, counts all entries of
+# the directory in {total} and the sorting files in {json}.
 sub _ftp_list
 {
-	my ($ftp) = @_;
+	my ($ftp, $stats) = @_;
+	my $list = $ftp->ls($SORTING_DIR);
+	if (!$list) {
+		my $why = $ftp->message;
+		_log( 'ERR', "FTP: listing $SORTING_DIR failed: $why" );
+		$ftp_error = { stage => 'list', message => _oneline($why) };
+		return undef;
+	}
 	my %files;
-	foreach my $path ( $ftp->ls($SORTING_DIR) ) {
+	foreach my $path (@$list) {
 		my $name = $path;
 		$name =~ s{.*/}{};
 		next if ($name !~ /^(.+)\.json$/);
@@ -609,8 +637,21 @@ sub _ftp_list
 		my $size = $ftp->size($path);
 		$files{$uuid} = defined $size ? $size : 0;
 	}
-	_dbg( "FTP: " . scalar( keys %files ) . " sorting files in $SORTING_DIR" );
+	_dbg( "FTP: " . scalar(@$list) . " entries in $SORTING_DIR, " . scalar( keys %files ) . " of them sorting files" );
+	if ($stats) {
+		$stats->{total} = scalar(@$list);
+		$stats->{json}  = scalar( keys %files );
+	}
 	return \%files;
+}
+
+sub _oneline
+{
+	my ($s) = @_;
+	$s = '' if ( !defined $s );
+	$s =~ s/\s+/ /g;
+	$s =~ s/^ | $//g;
+	return $s;
 }
 
 sub _ftp_read
@@ -637,6 +678,7 @@ sub list_sortings
 	return { ok => 0, error => 'ftpfailed' } if (!$ftp);
 	my $files = _ftp_list($ftp);
 	$ftp->quit;
+	return { ok => 0, error => 'ftpfailed' } if (!$files);
 	return { ok => 1, files => $files };
 }
 
@@ -691,7 +733,9 @@ sub inventory
 	# One FTP login for the listing and every file. keep_raw hands the contents
 	# on, so a backup does not read every file a second time.
 	my $ftp   = ftp_connect($msnr);
-	my $files = $ftp ? { ok => 1, files => _ftp_list($ftp) } : { ok => 0, error => 'ftpfailed' };
+	my %stats;
+	my $list  = $ftp ? _ftp_list( $ftp, \%stats ) : undef;
+	my $files = $list ? { ok => 1, files => $list } : { ok => 0, error => 'ftpfailed' };
 	my %have  = $files->{ok} ? %{ $files->{files} } : ();
 
 	my @entries;
@@ -702,6 +746,7 @@ sub inventory
 			$row{bytes}       = $have{ $row{uuid} };
 			my $r = _ftp_read( $ftp, $row{uuid} );
 			$row{ts}  = $r->{ok} ? $r->{ts} : undef;
+			$row{read_error} = $r->{error} if (! $r->{ok});
 			$row{raw} = $r->{raw} if ( $opts{keep_raw} and $r->{ok} );
 			delete $have{ $row{uuid} };
 		}
@@ -726,8 +771,111 @@ sub inventory
 		entries       => \@entries,
 		orphans       => \@orphans,
 		ftp_error     => ( $files->{ok} ? undef : $files->{error} ),
+		ftp_detail    => ( $files->{ok} ? undef : $ftp_error ),
+		ftp_stats     => ( $files->{ok} ? \%stats : undef ),
 		tablets_error => $ut->{tablets_error},
 	};
+}
+
+##################################################################
+# Diagnosis
+#
+# A plain text report of everything the plugin sees, for the forum: which step
+# works, which does not, and who has a sorting. Without addresses, the
+# LoxBerry login or full UUIDs; the user names stay, so a reader can find their
+# own entry.
+##################################################################
+
+sub _scrub
+{
+	my ($s) = @_;
+	$s = _oneline($s);
+	$s =~ s/\b\d{1,3}(?:\.\d{1,3}){3}\b/<ip>/g;
+	return $s;
+}
+
+sub _utc
+{
+	my ($lox) = @_;
+	return '-' if ( !$lox );
+	return POSIX::strftime( '%Y-%m-%d %H:%M UTC', gmtime( lox2unix($lox) ) );
+}
+
+# The first three groups tell entries apart; the last one is the same for every
+# UUID of an installation and says nothing.
+sub _short { return substr( $_[0] // '', 0, 18 ); }
+
+sub _ftp_line
+{
+	my ($detail) = @_;
+	$detail ||= { stage => 'connect', message => '' };
+	return sprintf( 'FAILED at %s%s: %s', $detail->{stage},
+	                ( $detail->{port} ? " (port $detail->{port})" : '' ),
+	                ( length( $detail->{message} // '' ) ? _scrub( $detail->{message} ) : 'no details' ) );
+}
+
+# Lines of the report; without Miniserver numbers for every Miniserver in
+# LoxBerry.
+sub diagnose
+{
+	my (@msnrs) = @_;
+	if ( !@msnrs ) {
+		my %miniservers = LoxBerry::System::get_miniservers();
+		@msnrs = sort { $a <=> $b } keys %miniservers;
+	}
+
+	my $pv = eval { LoxBerry::System::pluginversion() };
+	my $lv = eval { LoxBerry::System::lbversion() };
+	my @out = (
+		sprintf( 'Sorting Manager %s, LoxBerry %s, auth lib %s %s',
+		         ( $pv || '?' ), ( $lv || '?' ), $auth_lib->{source}, ( $auth_lib->{version} // '?' ) ),
+	);
+	push @out, 'No Miniserver configured in LoxBerry.' if ( !@msnrs );
+
+	foreach my $msnr (@msnrs) {
+		push @out, '', "Miniserver $msnr";
+		_log( 'INF', "diagnosis: Miniserver $msnr" );
+
+		my $s = ms_serial($msnr);
+		push @out, '  Reachable:   ' . ( $s->{ok}
+			? 'yes, firmware ' . ( $s->{firmware} // '?' )
+			: "NO ($s->{error})" );
+
+		my $inv = inventory($msnr);
+		if ( !$inv->{ok} ) {
+			push @out, "  User list:   FAILED ($inv->{error})";
+			# The user list failed, so the inventory never got to FTP - check it on its own
+			my %stats;
+			my $ftp  = ftp_connect($msnr);
+			my $list = $ftp ? _ftp_list( $ftp, \%stats ) : undef;
+			$ftp->quit if ($ftp);
+			push @out, '  FTP:         ' . ( $list
+				? "login ok, $SORTING_DIR: $stats{total} entries, $stats{json} sorting files"
+				: _ftp_line($ftp_error) );
+			next;
+		}
+
+		my @entries = @{ $inv->{entries} };
+		my $users   = grep { $_->{type} ne 'tablet' } @entries;
+		push @out, sprintf( '  User list:   %d users, %d managed tablets', $users, scalar(@entries) - $users );
+		push @out, "  Tablet list: FAILED ($inv->{tablets_error})" if ( $inv->{tablets_error} );
+		push @out, '  FTP:         ' . ( $inv->{ftp_error}
+			? _ftp_line( $inv->{ftp_detail} )
+			: "login ok, $SORTING_DIR: $inv->{ftp_stats}{total} entries, $inv->{ftp_stats}{json} sorting files" );
+
+		my $with = grep { $_->{has_sorting} } @entries;
+		push @out, sprintf( '  Sortings:    %d of %d entries have one', $with, scalar(@entries) );
+		foreach my $e (@entries) {
+			my $state = !$e->{has_sorting} ? 'no sorting'
+			          : $e->{read_error}   ? "sorting UNREADABLE ($e->{read_error})"
+			          :                      'sorting ' . _utc( $e->{ts} );
+			push @out, sprintf( '    %-24s %-7s %-18s %s', ( $e->{name} // '?' ), $e->{type}, _short( $e->{uuid} ), $state );
+		}
+		push @out, sprintf( '  Orphaned:    %d sorting files without an owner%s', scalar( @{ $inv->{orphans} } ),
+		                    ( @{ $inv->{orphans} } ? ' (' . join( ', ', map { _short($_) } @{ $inv->{orphans} } ) . ')' : '' ) );
+	}
+	_log( 'INF', $_ ) foreach (@out);
+	return \@out;
 }
 
 ##################################################################

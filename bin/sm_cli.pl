@@ -4,6 +4,7 @@
 # reachable here too - that is what makes the plugin testable without a browser.
 #
 #   sm_cli.pl inventory  --msnr <n>
+#   sm_cli.pl diagnose   [--msnr <n>]
 #   sm_cli.pl show       --msnr <n> --uuid <uuid>
 #   sm_cli.pl copy       --msnr <n> --source <uuid> --target <name> [--password <pw>]
 #   sm_cli.pl copy       --msnr <n> --source <uuid> --tablet <uuid> [--reboot]
@@ -49,6 +50,16 @@ if ( $command eq 'inventory' ) {
 		if ( @{ $inv->{orphans} } );
 	print "WARNING: the tablet list could not be read ($inv->{tablets_error})\n"
 		if ( $inv->{tablets_error} );
+	if ( $inv->{ftp_error} ) {
+		my $d = $inv->{ftp_detail} || {};
+		print "WARNING: the sortings could not be read - FTP failed at " . ( $d->{stage} // '?' )
+		    . ( $d->{message} ? ": $d->{message}" : '' ) . "\n";
+	}
+	exit 0;
+}
+
+if ( $command eq 'diagnose' ) {
+	print "$_\n" foreach ( @{ SortingManager::diagnose( $msnr ? ($msnr) : () ) } );
 	exit 0;
 }
 
@@ -84,5 +95,5 @@ if ( $command eq 'copy' ) {
 }
 
 
-print STDERR "usage: sm_cli.pl inventory|show|copy [options]\n";
+print STDERR "usage: sm_cli.pl inventory|diagnose|show|copy [options]\n";
 exit 1;

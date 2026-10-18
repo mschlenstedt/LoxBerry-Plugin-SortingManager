@@ -48,7 +48,8 @@ $LoxBerry::Auth::store_file = "$home/data/system/tokens.json";
 	sub binary { return 1; }
 	sub quit   { return 1; }
 	sub message{ return 'fake'; }
-	sub ls     { my ($s, $d) = @_; return map { "$d/$_" } sort keys %{ $s->{files} }; }
+	# Net::FTP: list in list context, array reference (undef on failure) in scalar context
+	sub ls     { my ($s, $d) = @_; my @l = map { "$d/$_" } sort keys %{ $s->{files} }; return wantarray ? @l : \@l; }
 	sub size   { my ($s, $p) = @_; my $n = $p; $n =~ s{.*/}{}; return length( $s->{files}{$n} // '' ); }
 	sub get    { my ($s, $p, $fh) = @_; my $n = $p; $n =~ s{.*/}{};
 	             return 0 if (!exists $s->{files}{$n}); print $fh $s->{files}{$n}; return 1; }
