@@ -1316,6 +1316,9 @@ sub create_backup
 
 	my $inv = inventory( $msnr, keep_raw => 1 );
 	return { ok => 0, error => ( $inv->{error} || 'inventoryfailed' ) } if (! $inv->{ok});
+	# Without FTP nobody seems to have a sorting. Such an archive would be empty
+	# and push a good one out of the kept ones.
+	return { ok => 0, error => $inv->{ftp_error} } if ( $inv->{ftp_error} );
 
 	my $dir = backup_dir();
 	return { ok => 0, error => 'nobackupdir' } if (!$dir);

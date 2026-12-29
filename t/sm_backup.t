@@ -336,6 +336,28 @@ is( SortingManager::delete_backup("$dir/gibtesnicht.tar.gz")->{error}, 'notfound
 	is( $reads,        0, 'ohne die Datei ein zweites Mal zu lesen' );
 }
 
+# --- FTP gestoert: kein leeres Archiv anlegen --------------------------------
+# Das Inventar bleibt ohne FTP nutzbar, nur hat dann niemand eine Sortierung.
+# Ein Archiv daraus waere leer und wuerde ein gutes verdraengen.
+{
+	no warnings 'redefine';
+	local *SortingManager::inventory = sub {
+		return {
+			ok        => 1,
+			ftp_error => 'ftpfailed',
+			entries   => [ { uuid => '11111111-1111-1111-111111111111', name => 'chef', type => 'admin', has_sorting => 0 } ],
+			orphans   => [],
+		};
+	};
+	my @before = map { $_->{file} } @{ SortingManager::list_backups('AB:CD:EF:01:02:03') };
+	ok( scalar(@before) > 1, 'es gibt schon Archive' );
+	sleep 1; my $r = SortingManager::create_backup( 1, keep => 1 );
+	is( $r->{ok},    0,           'ohne FTP keine Sicherung' );
+	is( $r->{error}, 'ftpfailed', 'mit dem FTP-Fehler als Grund' );
+	is_deeply( [ map { $_->{file} } @{ SortingManager::list_backups('AB:CD:EF:01:02:03') } ], \@before,
+	           'die vorhandenen Archive bleiben' );
+}
+
 done_testing();
 
 
