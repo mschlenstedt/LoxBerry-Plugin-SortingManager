@@ -631,10 +631,12 @@ sub _ftp_list
 	my %files;
 	foreach my $path (@$list) {
 		my $name = $path;
+		# A Miniserver Gen 1 answers NLST with complete "ls -l" lines
+		$name =~ s/^[-dl][-rwxsStT]{9}\s.*\s(?=\S+\s*$)//;
 		$name =~ s{.*/}{};
-		next if ($name !~ /^(.+)\.json$/);
+		next if ($name !~ /^(\S+)\.json\s*$/);
 		my $uuid = $1;
-		my $size = $ftp->size($path);
+		my $size = $ftp->size("$SORTING_DIR/$uuid.json");
 		$files{$uuid} = defined $size ? $size : 0;
 	}
 	_dbg( "FTP: " . scalar(@$list) . " entries in $SORTING_DIR, " . scalar( keys %files ) . " of them sorting files" );
@@ -1314,6 +1316,9 @@ sub create_backup
 
 	my $inv = inventory( $msnr, keep_raw => 1 );
 	return { ok => 0, error => ( $inv->{error} || 'inventoryfailed' ) } if (! $inv->{ok});
+	# Without FTP nobody seems to have a sorting. Such an archive would be empty
+	# and push a good one out of the kept ones.
+	return { ok => 0, error => $inv->{ftp_error} } if ( $inv->{ftp_error} );
 
 	my $dir = backup_dir();
 	return { ok => 0, error => 'nobackupdir' } if (!$dir);

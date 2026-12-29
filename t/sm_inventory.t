@@ -294,6 +294,49 @@ is( $full->{ftp_detail}, undef, 'ohne Fehler keine Einzelheiten' );
 	is_deeply( $empty->{ftp_stats}, { total => 0, json => 0 }, 'und wird als leer gezaehlt' );
 }
 
+# --- Antwortformen der Verzeichnisliste --------------------------------------
+# Ein Miniserver Gen 1 antwortet auf NLST mit ganzen Zeilen wie "ls -l", andere
+# mit vollen Pfaden oder nur mit den Dateinamen.
+{
+	package FakeFTPList;
+	our @ISA = ('FakeFTP');
+	our $format;
+	sub ls
+	{
+		my ($self, $dir) = @_;
+		return [ map { sprintf( $format, $_ ) } sort keys %{ $self->{files} } ];
+	}
+	# Das Arbeitsverzeichnis ist "/": Eine Groesse gibt es nur zum vollen Pfad
+	sub size
+	{
+		my ($self, $path) = @_;
+		return undef if ( $path !~ m{^/user/custom/([^/]+)$} || !exists $self->{files}{$1} );
+		return length( $self->{files}{$1} );
+	}
+}
+{
+	my $orig = $SortingManager::ftp_factory;
+	local $SortingManager::ftp_factory = sub { return bless( $orig->(@_), 'FakeFTPList' ); };
+	foreach my $case (
+		[ 'nur Dateinamen',        '%s' ],
+		[ 'volle Pfade',           '/user/custom/%s' ],
+		[ 'ls -l mit Uhrzeit',     '-rw-rw-rw-   1 0        0             548 Dec 27 13:26 %s' ],
+		[ 'ls -l mit Jahr',        '-rw-rw-rw-   1 0        0             548 Oct 18  2025 %s' ],
+		[ 'ls -l mit Zeilenende',  "-rw-rw-rw-   1 0        0             548 Dec 27 13:26 %s\r" ],
+	) {
+		my ($name, $format) = @$case;
+		local $FakeFTPList::format = $format;
+		my $l = SortingManager::list_sortings(1);
+		is_deeply( [ sort keys %{ $l->{files} } ],
+		           [ '11111111-1111-1111-111111111111', 'bbbbbbbb-bbbb-bbbb-bbbbbbbbbbbb', 'cccccccc-cccc-cccc-cccccccccccc' ],
+		           "$name: die drei UUIDs" );
+		is( $l->{files}{'11111111-1111-1111-111111111111'}, length( '556000001/' . $chef_json ), "$name: Groesse" );
+		my $i = SortingManager::inventory(1);
+		is( scalar( grep { $_->{has_sorting} } @{ $i->{entries} } ), 2, "$name: zwei Eintraege haben eine Sortierung" );
+		is_deeply( $i->{orphans}, [ 'cccccccc-cccc-cccc-cccccccccccc' ], "$name: eine verwaiste Datei" );
+	}
+}
+
 # --- Diagnose ----------------------------------------------------------------
 {
 	no warnings 'redefine';
